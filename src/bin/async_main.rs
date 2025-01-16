@@ -7,10 +7,14 @@ use bt_hci::controller::ExternalController;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use esp_backtrace as _;
-use esp_hal::{delay::Delay, gpio::{Input, Output, Pull::{self, Up}}, peripherals::{BT, RADIO_CLK, RNG, TIMG0}, prelude::*, rtc_cntl::Rtc};
+use esp_hal::{delay::Delay, gpio::{Input, Level, Output, OutputOpenDrain, Pull::{self, Up}}, i2c::master::{Config, I2c}, peripherals::{BT, RADIO_CLK, RNG, TIMG0}, prelude::*, rtc_cntl::Rtc, Blocking};
 use esp_println::println;
 use esp_wifi::{ble::controller::BleConnector, EspWifiController};
-use link::{run, STARTED, STATUS};
+use heapless::Vec;
+use keypad2::keypad_4x4::Keypad4x4;
+use lcd1602_diver::{data_bus::I2CBus, LCD1602};
+use link::{run, state::{Connect, Keyboard, BLE_ACTIONS, CAN_CONNECT, CHANNEL, READ_DATA, WAKER_CONNECT}};
+
 use log::info;
 
 
@@ -49,76 +53,117 @@ async fn main(spawner: Spawner) {
         esp_hal::interrupt::Priority::Priority1,
     )
     .unwrap();
-    let pin_4 = Input::new(peripherals.GPIO4, Up);
-    spawner.spawn(press_button(pin_4)).unwrap();
-    spawner.spawn(ble_connect(timer1, rng, radio_clk, bluetooth)).unwrap();
-    // spawner.spawn(ble_connect(connector)).unwrap();
-    let mut rtc = Rtc::new(peripherals.LPWR);
-    let pin_0 = Output::new(peripherals.GPIO0, esp_hal::gpio::Level::Low);
-    let pin_12 = Input::new(peripherals.GPIO12, Up);
-    let mut pin_15 = Output::new(peripherals.GPIO15, esp_hal::gpio::Level::Low);
-    let mut trig_pin = pin_0;
-    let mut echo_pin = pin_12;
-    let sound_velocity = 345.0;
+    let connect = Connect::new();
+    let keyboard = Keyboard::new();
+    let blocking_i2c = Some(I2c::new(
+        peripherals.I2C0, Config::default())
+        .with_scl(peripherals.GPIO22)
+        .with_sda(peripherals.GPIO21));
+    let col_one = OutputOpenDrain::new(peripherals.GPIO15.degrade(), Level::High, Pull::None);
+    let col_two = OutputOpenDrain::new(peripherals.GPIO2.degrade(), Level::High, Pull::None);
+    let col_three = OutputOpenDrain::new(peripherals.GPIO0.degrade(), Level::High, Pull::None);
+    let col_four = OutputOpenDrain::new(peripherals.GPIO4.degrade(), Level::High, Pull::None);
+    // rows
+    
+    let row_five = Input::new(peripherals.GPIO12.degrade(), Pull::Up);
+    let row_six = Input::new(peripherals.GPIO13.degrade(), Pull::Up);
+    let row_seven = Input::new(peripherals.GPIO33.degrade(), Pull::Up);
+    let row_eight = Input::new(peripherals.GPIO27.degrade(), Pull::Up);
+    let rows = (
+        row_eight,
+        row_seven,
+        row_six,
+        row_five
+    );
+    
+    let cols = (
+        col_four,
+        col_three,
+        col_two,
+        col_one
+
+    );
     let mut delay = Delay::new();
-    let mut count: u8 = 0;
+    let mut lcd = LCD1602::new_i2c(blocking_i2c.unwrap(), LCD_ADDRESS, &mut delay).unwrap();
+    spawner.spawn(ble_connect(timer1, rng, radio_clk, bluetooth, connect)).unwrap();
     // TODO: Spawn some tasks
     // let _ = spawner;
     // let mut count= 0;
+    let mut keypad = Keypad4x4::new(rows, cols);
+    let mut character = ' ';
     loop {
-        // println!("loging");
-        while STARTED.load(core::sync::atomic::Ordering::Relaxed) != 1 {
-            Timer::after(Duration::from_millis(100)).await;
-        } 
-        let result = get_sonar(&mut trig_pin, &mut echo_pin, &mut delay, &mut rtc, sound_velocity).await;
-        if count >= 4 {
-            STATUS.store(1, Ordering::Relaxed);
-            count = 0;
-            pin_15.set_high();
-            println!("result {}", result);
-            println!("count {}", count);
-        } else {
-            if result < 3.0 {
-                count = count.wrapping_add(1);
-                println!("count 2 {}", count);
-                println!("{}", result);
-            } else {
-                if count > 0 {
-                    count = count - 1;
-                    println!("count 3 {}", count);
-                    println!("{}", result);
+        keyboard.await;
+        let key = keypad.read_char(&mut delay);
+        if key != ' ' {
+            if key != character {
+                println!("{}", key);
+                // CHANNEL.send(key).await;
+                character = key;
+                if key == 'D' {
+                    CAN_CONNECT.store(true, Ordering::Relaxed);
+                    critical_section::with(|cs| {
+                        if let Some(waker) = &mut *WAKER_CONNECT.borrow(cs).borrow_mut() {
+                            waker.wake_by_ref();
+                        }
+                    })
                 }
             }
-            pin_15.set_low();
+        } else {
+            character = ' ';
         }
-        // if result < 5.0 {
-        //     pin_15.set_high();
-        //     // delay.delay_millis(100);
-        //     println!("{}", result);
-        // } else {
-        //     pin_15.set_low();
-        // }
+        
+        if READ_DATA.load(Ordering::Relaxed) {
+            show_message(&mut lcd, &mut delay);
+            READ_DATA.store(false, Ordering::SeqCst);
+            BLE_ACTIONS.store(false, Ordering::SeqCst);
+        } 
         Timer::after(Duration::from_millis(100)).await;
     }
-
     // for inspiration have a look at the examples at https://github.com/esp-rs/esp-hal/tree/v0.22.0/examples/src/bin
 }
 
 
 
-#[embassy_executor::task]
-async fn press_button(mut button: Input<'static>) {
-    loop {
-        button.wait_for_falling_edge().await;
-        esp_println::println!("Button Pressed!");
-        // Retrieve Delay Global Variable
-        STATUS.store(1, core::sync::atomic::Ordering::Relaxed);
-    }
+fn show_message(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay: &mut Delay) {
+    lcd.write_byte(b'T', delay).unwrap();
+    lcd.write_byte(b'H', delay).unwrap();
+    lcd.write_byte(b'A', delay).unwrap();
+    lcd.write_byte(b'N', delay).unwrap();
+    lcd.write_byte(b'K', delay).unwrap();
+    lcd.write_byte(b' ', delay).unwrap();
+    lcd.write_byte(b'Y', delay).unwrap();
+    lcd.write_byte(b'O', delay).unwrap();
+    lcd.write_byte(b'U', delay).unwrap();
+    lcd.write_byte(b'!', delay).unwrap();
+    let _ = lcd.set_cursor_pos(40, delay);
+    lcd.write_byte(b'L', delay).unwrap();
+    lcd.write_byte(b'I', delay).unwrap();
+    lcd.write_byte(b'K', delay).unwrap();
+    lcd.write_byte(b'E', delay).unwrap();
+    lcd.write_byte(b' ', delay).unwrap();
+    lcd.write_byte(b'U', delay).unwrap();
+    lcd.write_byte(b'S', delay).unwrap();
+    lcd.write_byte(b':', delay).unwrap();
+    lcd.write_byte(b')', delay).unwrap();
+    lcd.write_byte(b'!', delay).unwrap();
+    lcd.write_byte(b'!', delay).unwrap();
 }
 
 
+// #[embassy_executor::task]
+// async fn press_button(mut button: Input<'static>) {
+//     loop {
+//         button.wait_for_falling_edge().await;
+//         esp_println::println!("Button Pressed!");
+//         // Retrieve Delay Global Variable
+//         STATUS.store(1, core::sync::atomic::Ordering::Relaxed);
+//     }
+// }
+
+// #[embassy_executor::task]
+
 #[embassy_executor::task]
-async fn ble_connect(timer1: TIMG0, rng: RNG, clk: RADIO_CLK, bluetooth: BT) {
+async fn ble_connect(timer1: TIMG0, rng: RNG, clk: RADIO_CLK, bluetooth: BT, connect: Connect) {
     let timer1 = esp_hal::timer::timg::TimerGroup::new(timer1);
     let init = esp_wifi::init(
         timer1.timer0,
@@ -128,36 +173,7 @@ async fn ble_connect(timer1: TIMG0, rng: RNG, clk: RADIO_CLK, bluetooth: BT) {
     .unwrap();
     let connector = BleConnector::new(&init, bluetooth);
     let controller: ExternalController<_, 20> = ExternalController::new(connector);
-    run(controller).await;
+    run(controller, connect).await;
 }
 
-
-async fn get_sonar(
-    trig_pin: &mut Output<'_>, 
-    echo_pin: &mut Input<'_>, 
-    delay: &mut Delay, 
-    rtc: &mut Rtc<'_>,
-    sound_velocity: f64) -> f64 {
-    trig_pin.set_high();
-    delay.delay_micros(10);
-    trig_pin.set_low();
-    echo_pin.wait_for_high().await;
-    // loop {
-    //     if echo_pin.is_high() {
-    //         break;
-    //     }
-    // };
-    let start = rtc.current_time();
-    echo_pin.wait_for_low().await;
-    // loop {
-    //     if echo_pin.is_low() {
-    //         break;
-    //     }
-    // }
-    let end = rtc.current_time();
-    let ping_time = (end - start).num_microseconds().unwrap() as f64;
-    let distance = ping_time*sound_velocity / 2.0 / 10000.0;
-    return distance;
-    
-
-}
+const LCD_ADDRESS: u8 = 0x27;

@@ -1,24 +1,19 @@
 #![no_std]
-
-use core::{cell::RefCell, sync::atomic::{AtomicBool, AtomicU32, Ordering}};
+pub mod state;
+use core::sync::atomic::Ordering;
 
 use bt_hci::{cmd::status::ReadRssi, controller::ControllerCmdSync};
-use critical_section::Mutex;
 use embassy_futures::{join::join, select::select};
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer};
 use esp_hal::{aes::{Aes, Mode}, delay::Delay};
 use esp_println::println;
 use log::{info, warn};
+use state::{Connect, BLE_ACTIONS, READ_DATA};
 use trouble_host::prelude::*;
 
 
 /// Size of L2CAP packets (ATT MTU is this - 4)
-
-
-pub static STATUS: AtomicU32 = AtomicU32::new(0);
-pub static STARTED: AtomicU32 = AtomicU32::new(0);
-// pub static BLE_ACTION: Mutex<RefCell<BLEActions>> = Mutex::new(RefCell::new(BLEActions::READ));
-pub static BLE_ACTIONS: AtomicBool = AtomicBool::new(false);
+/// 
 /// Size of L2CAP packets
 #[cfg(not(feature = "esp"))]
 pub const L2CAP_MTU: usize = 251;
@@ -32,7 +27,6 @@ const CONNECTIONS_MAX: usize = 1;
 /// Max number of L2CAP channels.
 const L2CAP_CHANNELS_MAX: usize = 2; // Signal + att
 
-const MAX_ATTRIBUTES: usize = 10;
 
 type Resources<C> = HostResources<C, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, L2CAP_MTU>;
 
@@ -43,7 +37,7 @@ struct Server {
 }
 
 /// Battery service
-#[gatt_service(uuid = service::BATTERY)]
+#[gatt_service(uuid = service::BINARY_SENSOR)]
 struct BatteryService {
     /// Battery Level
     #[descriptor(uuid = descriptors::VALID_RANGE, read, value = [0, 100])]
@@ -51,15 +45,15 @@ struct BatteryService {
     #[characteristic(uuid = characteristic::BATTERY_LEVEL, read, notify, value = 10)]
     level: u8,
     #[characteristic(uuid = "408813df-5dd4-1f87-ec11-cdb001100000", write, write_without_response, read, notify, value=read_on())]
-    status: [u8;16],
+    status: [u8; 16],
 }
-fn read_on() -> [u8;16] {
-    let plaintext: [u8; 16] = *b"I like christian";
-    let standard_text = *b"I want everythin";
+fn read_on() -> [u8; 16] {
+    let plain_text: [u8; 16] = *b"I like christian";
+    let standard_text = *b"I want christian";
     if BLE_ACTIONS.load(Ordering::Relaxed) {
         standard_text
     } else {
-        plaintext
+        plain_text
     }
 }
 
@@ -67,12 +61,9 @@ fn modify_ble_action(action: bool) {
     BLE_ACTIONS.store(action, Ordering::Relaxed);
 }
 
-fn get_ble_action() -> bool {
-    BLE_ACTIONS.load(Ordering::Acquire)
-}
 
 /// Run the BLE stack.
-pub async fn run<C>(controller: C)
+pub async fn run<C>(controller: C, connect: Connect)
 where
     C: Controller + ControllerCmdSync<ReadRssi>,
 {
@@ -88,30 +79,33 @@ where
 
     info!("Starting advertising and GATT service");
     let server = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
-        name: "TrouBLE",
+        name: "X-minister",
         appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
     }))
     .unwrap();
-    let delay = Delay::new();
     let plaintext: [u8; 16] = *b"I like christian";
     let keybuf = *b"Dancing in stars";
-    let _ = join(ble_task(runner), async {
-        loop {
-            match advertise("Trouble Example", &mut peripheral).await {
-                Ok(conn) => {
-                    if STATUS.load(core::sync::atomic::Ordering::Relaxed) != 1 {
+    let result = join(ble_task(runner), handle_advertise(&server, &mut peripheral, stack, &plaintext, connect))
+    .await;
+    info!("result end: {:?}", result)
+}
+async fn handle_advertise<C>(server: &Server<'_>, 
+peripheral: &mut Peripheral<'_, C>, stack:Stack<'_, C>,
+plaintext: &[u8; 16],
+connect: Connect) 
+where C: Controller + ControllerCmdSync<ReadRssi> {
+    let delay = Delay::new();
+    loop {
+        connect.await;
+        match advertise("X-minister", peripheral).await {
+            Ok(conn) => {
+                delay.delay_millis(100);
+                if let Ok(rssi) = conn.rssi(stack).await {
+                    info!("[custom_task] RSSI: {:?}", rssi);
+                    if rssi < -35 || rssi == 0 {
                         conn.next().await;
+                        continue;
                     } else {
-                        delay.delay_millis(100);
-                        if let Ok(rssi) = conn.rssi(stack).await {
-                            info!("[custom_task] RSSI: {:?}", rssi);
-                            if rssi < -35 {
-                                conn.next().await;
-                                continue;
-                            } else {
-                                info!("[custom_task] RSSI: {:?}", rssi);
-                            }
-                        }
                         // Lets check the connection length
                         // set up tasks when the connection is established to a central, so they don't run when no one is connected.
                         let a = gatt_events_task(
@@ -120,19 +114,19 @@ where
                         // run until any task ends (usually because the connection has been closed),
                         // then return to advertising state.
                         select(a, b).await;
+                        // if conn.is_connected() {
+                        //     conn.next().await;
+                        // }
+                        Timer::after(Duration::from_secs(2)).await;
                     }
                 }
-                Err(e) => {
-                    #[cfg(feature = "defmt")]
-                    let e = defmt::Debug2Format(&e);
-                    panic!("[adv] error: {:?}", e);
-                }
+            }
+            Err(e) => {
+                panic!("[adv] error: {:?}", e);
             }
         }
-    })
-    .await;
+    }
 }
-
 /// This is a background task that is required to run forever alongside any other BLE tasks.
 ///
 /// ## Alternative
@@ -148,15 +142,17 @@ where
 ///
 /// spawner.must_spawn(ble_task(runner));
 /// ```
+/// 
 async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) {
     loop {
         if let Err(e) = runner.run().await {
             #[cfg(feature = "defmt")]
             let e = defmt::Debug2Format(&e);
-            panic!("[ble_task] error: {:?}", e);
+            warn!("[ble_task] error: {:?}", e);
         }
     }
 }
+
 
 /// Stream Events until the connection closes.
 ///
@@ -173,13 +169,6 @@ plaintext: &[u8; 16]) -> Result<(), Error> {
                 break;
             }
             ConnectionEvent::Gatt { data } => {
-                // We can choose to handle event directly without an attribute table
-                // let req = data.request();
-                // ..
-                // data.reply(conn, Ok(AttRsp::Error { .. }))
-
-                // But to simplify things, process it in the GATT server that handles
-                // the protocol details
                 match data.process(server).await {
                     // Server processing emits
                     Ok(Some(GattEvent::Read(event))) => {
@@ -188,7 +177,12 @@ plaintext: &[u8; 16]) -> Result<(), Error> {
                             info!("[gatt] Read Event to Level Characteristic: {:?}", value);
                         } else if event.handle() == status.handle {
                             let value = server.get(&status);
-                            info!("[gatt] Read Event to Level Characteristic: {:?}", value);
+                            info!("[gatt] Read Event to Status Characteristic: {:?}", value);
+                            if BLE_ACTIONS.load(Ordering::Relaxed) {
+                                println!("Has read data");
+                                READ_DATA.store(true, Ordering::SeqCst);
+                                break;
+                            }
                         }
                     }
                     Ok(Some(GattEvent::Write(event))) => {
@@ -220,7 +214,8 @@ async fn advertise<'a, C: Controller>(
     AdStructure::encode_slice(
         &[
             AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-            AdStructure::ServiceUuids16(&[Uuid::Uuid16([0x0f, 0x18])]),
+            // 0x183b
+            AdStructure::ServiceUuids16(&[Uuid::Uuid16([0x3b, 0x18])]),
             AdStructure::CompleteLocalName(name.as_bytes()),
         ],
         &mut advertiser_data[..],
@@ -235,7 +230,6 @@ async fn advertise<'a, C: Controller>(
         )
         .await?;
     info!("[adv] advertising");
-    STARTED.store(1, Ordering::Relaxed);
     let conn = advertiser.accept().await?;
     info!("[adv] connection established");
     Ok(conn)
@@ -245,7 +239,8 @@ async fn advertise<'a, C: Controller>(
 /// This task will notify the connected central of a counter value every 2 seconds.
 /// It will also read the RSSI value every 2 seconds.
 /// and will stop when the connection is closed by the central or an error occurs.
-async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>(server: &Server<'_>, conn: &Connection<'_>, stack: Stack<'_, C>) {
+async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
+(server: &Server<'_>, conn: &Connection<'_>, stack: Stack<'_, C>) {
     let mut tick: u8 = 0;
     let level = server.battery_service.level;
     loop {
@@ -279,10 +274,4 @@ fn encryption(mut aes: Aes<'_>, keybuf: [u8; 16], plaintext: [u8; 16]) -> [u8; 1
     
     // The decryption happens in-place, so the plaintext is in `block`
     return block;
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum BLEActions {
-    READ,
-    WRITE
 }

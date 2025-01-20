@@ -1,14 +1,21 @@
 #![no_std]
 pub mod state;
+pub mod task;
+pub mod utils;
+pub mod constant;
+
 use core::sync::atomic::Ordering;
 
 use bt_hci::{cmd::status::ReadRssi, controller::ControllerCmdSync};
+use constant::{ENCRYPTED_DEVICE_UUID, ENCRYPTION_CONNECT_MSG, ENCRYPTION_KEY, XFPO, XFUG, XIU0, XMU3, XVU2};
 use embassy_futures::{join::join, select::select};
 use embassy_time::{Duration, Timer};
 use esp_hal::{aes::{Aes, Mode}, delay::Delay};
-use esp_println::println;
+use esp_println::{print, println};
+
+
 use log::{info, warn};
-use state::{Connect, BLE_ACTIONS, READ_DATA};
+use state::{KeypadFuture, MutexBool, MutexReadContent, MutexWaker, ReadState, SenderChannelChar};
 use trouble_host::prelude::*;
 
 
@@ -48,22 +55,23 @@ struct BatteryService {
     status: [u8; 16],
 }
 fn read_on() -> [u8; 16] {
-    let plain_text: [u8; 16] = *b"I like christian";
-    let standard_text = *b"I want christian";
-    if BLE_ACTIONS.load(Ordering::Relaxed) {
-        standard_text
-    } else {
-        plain_text
-    }
+    return [0; 16];
 }
 
-fn modify_ble_action(action: bool) {
-    BLE_ACTIONS.store(action, Ordering::Relaxed);
+async fn modify_connect_success(action: bool, connection_success: &MutexBool) {
+    {
+        *connection_success.lock().await = action
+    }
 }
 
 
 /// Run the BLE stack.
-pub async fn run<C>(controller: C, connect: Connect)
+pub async fn run<C>(
+    keypad_future: &'static MutexWaker,
+    connection_success: &'static MutexBool,
+    read_content: &'static MutexReadContent,
+    channel_sender: SenderChannelChar,
+    controller: C, mut aes: Aes<'_>,)
 where
     C: Controller + ControllerCmdSync<ReadRssi>,
 {
@@ -73,7 +81,7 @@ where
     info!("Our address = {:?}", address);
 
     let mut resources = Resources::new(PacketQos::None);
-    let (stack, mut peripheral, _, runner) = trouble_host::new(controller, &mut resources)
+    let (stack, mut peripheral, _, mut runner) = trouble_host::new(controller, &mut resources)
         .set_random_address(address)
         .build();
 
@@ -84,40 +92,88 @@ where
     }))
     .unwrap();
     let plaintext: [u8; 16] = *b"I like christian";
-    let keybuf = *b"Dancing in stars";
-    let result = join(ble_task(runner), handle_advertise(&server, &mut peripheral, stack, &plaintext, connect))
-    .await;
-    info!("result end: {:?}", result)
+    loop {
+        let result = select(
+            ble_task(&mut runner), 
+            handle_advertise(&server, &mut peripheral, stack, 
+            &plaintext, keypad_future, connection_success, read_content, &mut aes,
+            channel_sender))
+        .await;
+        match result {
+            embassy_futures::select::Either::First(_) => {
+                println!("had an error")
+            },
+            embassy_futures::select::Either::Second(_) => {
+                println!("done with conn");
+            },
+        }
+    }
+    // info!("result end: {:?}", result)
 }
 async fn handle_advertise<C>(server: &Server<'_>, 
 peripheral: &mut Peripheral<'_, C>, stack:Stack<'_, C>,
 plaintext: &[u8; 16],
-connect: Connect) 
-where C: Controller + ControllerCmdSync<ReadRssi> {
+keypad_state: &'static MutexWaker,
+connection_success: &'static MutexBool,
+read_content: &'static MutexReadContent,
+aes: &mut Aes<'_>,
+channel_sender: SenderChannelChar)  -> bool
+where C: Controller + ControllerCmdSync<ReadRssi>{
     let delay = Delay::new();
+    let mut can_connect = false;
+    let mut count: u64 = 1000;
     loop {
-        connect.await;
+        // Reset any connection state here
         match advertise("X-minister", peripheral).await {
             Ok(conn) => {
+                println!("connected");
                 delay.delay_millis(100);
                 if let Ok(rssi) = conn.rssi(stack).await {
-                    info!("[custom_task] RSSI: {:?}", rssi);
-                    if rssi < -35 || rssi == 0 {
+                    // info!("[custom_task] RSSI: {:?}", rssi);
+                    if !can_connect {
+                        {
+                            keypad_state.lock(|keypad| {
+                                let can_type = keypad.borrow().can_type;
+                                can_connect = !can_type;
+                                if can_connect {
+                                    count = 1;
+                                }
+                            })
+                        }
+                    }
+                    println!("canc connect: {}", can_connect);
+                    if rssi < -35 || rssi == 0 || !can_connect{
                         conn.next().await;
+                        if !can_connect {
+
+                            Timer::after(Duration::from_millis(count)).await;
+                        }
                         continue;
                     } else {
                         // Lets check the connection length
                         // set up tasks when the connection is established to a central, so they don't run when no one is connected.
                         let a = gatt_events_task(
-                            &server, &conn, &plaintext);
-                        let b = custom_task(&server, &conn, stack);
+                            &server, &conn, &plaintext, aes, connection_success,
+                        read_content);
+                        // let b = custom_task(&server, &conn, stack);
                         // run until any task ends (usually because the connection has been closed),
                         // then return to advertising state.
-                        select(a, b).await;
-                        // if conn.is_connected() {
-                        //     conn.next().await;
-                        // }
+                        a.await.unwrap();
+                        {
+                            channel_sender.send('#').await;
+                        }
+                        {
+                            keypad_state.lock(|keypad| {
+                                let mut state_control = keypad.borrow_mut();
+                                state_control.can_type = true;
+                                if let Some(waker) = state_control.waker.as_ref() {
+                                    waker.wake_by_ref();
+                                }
+                            })
+                        }
+                        println!("Done");
                         Timer::after(Duration::from_secs(2)).await;
+                        return true;
                     }
                 }
             }
@@ -143,14 +199,16 @@ where C: Controller + ControllerCmdSync<ReadRssi> {
 /// spawner.must_spawn(ble_task(runner));
 /// ```
 /// 
-async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) {
+async fn ble_task<C: Controller>(runner: &mut Runner<'_, C>) -> bool {
     loop {
         if let Err(e) = runner.run().await {
             #[cfg(feature = "defmt")]
             let e = defmt::Debug2Format(&e);
             warn!("[ble_task] error: {:?}", e);
+            break;
         }
     }
+    return true;
 }
 
 
@@ -159,9 +217,11 @@ async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) {
 /// This function will handle the GATT events and process them.
 /// This is how we interact with read and write requests.
 async fn gatt_events_task(server: &Server<'_>, conn: &Connection<'_>, 
-plaintext: &[u8; 16]) -> Result<(), Error> {
+plaintext: &[u8; 16], aes: &mut Aes<'_>,
+connection_success: &'static MutexBool,
+read_content: &'static MutexReadContent) -> Result<(), Error> {
     let level = server.battery_service.level;
-    let status = server.battery_service.status;
+    let mut status = server.battery_service.status;
     loop {
         match conn.next().await {
             ConnectionEvent::Disconnected { reason } => {
@@ -178,10 +238,25 @@ plaintext: &[u8; 16]) -> Result<(), Error> {
                         } else if event.handle() == status.handle {
                             let value = server.get(&status);
                             info!("[gatt] Read Event to Status Characteristic: {:?}", value);
-                            if BLE_ACTIONS.load(Ordering::Relaxed) {
-                                println!("Has read data");
-                                READ_DATA.store(true, Ordering::SeqCst);
-                                break;
+                            {
+                                if *connection_success.lock().await {
+                                    println!("has read success");
+                                    handle_read_state(&mut status, server, read_content).await;
+                                } else {
+                                    println!("has not read success");
+                                    conn.disconnect();
+                                    Timer::after(Duration::from_millis(100)).await;
+                                }
+                            }
+                            {
+                                let mut read = read_content.lock().await;
+                                if read.state == ReadState::Done {
+                                    read.state = ReadState::Price;
+                                    conn.disconnect();
+                                    Timer::after(Duration::from_millis(100)).await;
+                                    
+                                    break;
+                                }
                             }
                         }
                     }
@@ -189,8 +264,19 @@ plaintext: &[u8; 16]) -> Result<(), Error> {
                         if event.handle() == level.handle {
                             info!("[gatt] Write Event to Level Characteristic: {:?}", event.data());
                         } else if event.handle() == status.handle {
-                            modify_ble_action(true);
-                            info!("[gatt] Write Event to Level Characteristic: {:?}", event.data());
+                            info!("[gatt] Write Event to Status Characteristic: {:?}", event.data());
+                            {
+                                if *connection_success.lock().await {
+                                    modify_read_state(event.data(), read_content).await;
+                                } else {
+                                    let mut data: [u8; 16] = [0; 16];
+                                    for d in event.data().iter().enumerate() {
+                                        data[d.0] = *d.1;
+                                    }
+                                    let plaintext = decryption_for_connect(aes, &mut data);
+                                    confirm(plaintext, connection_success).await;
+                                    }
+                            }
                         }
                     }
                     Ok(_) => {}
@@ -229,8 +315,8 @@ async fn advertise<'a, C: Controller>(
             },
         )
         .await?;
-    info!("[adv] advertising");
-    let conn = advertiser.accept().await?;
+    info!("[adv]  advertising");
+    let conn = advertiser.accept().await.unwrap();
     info!("[adv] connection established");
     Ok(conn)
 }
@@ -261,17 +347,126 @@ async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
     }
 }
 
-fn encryption(mut aes: Aes<'_>, keybuf: [u8; 16], plaintext: [u8; 16]) -> [u8; 16] {
-    let mut block = [0_u8; 16];
-    block[..plaintext.len()].copy_from_slice(&plaintext);
+pub fn decryption_for_connect<'a>(aes: &mut Aes<'_>, ciphertext: &'a mut [u8; 16]) -> &'a[u8; 16] {
+    aes.process(ciphertext, Mode::Decryption128, ENCRYPTION_KEY);
+    info!("deciphertext: {:?}", ciphertext.map(|c| c as char)); 
+    return ciphertext;
+}
+
+pub fn encryption_for_price<'a>(aes: &mut Aes<'_>, plaintext: &'a mut [u8; 16]) -> &'a[u8; 16] {
+    aes.process(plaintext, Mode::Encryption128, ENCRYPTION_KEY);
+    info!("ciphertext: {:?}", plaintext.map(|c| c as char)); 
+    return plaintext;
+}
+
+pub async fn confirm(plaintext: &[u8; 16], connection_success: &'static MutexBool) {
+    if ENCRYPTION_CONNECT_MSG == plaintext[4..13] {
+        modify_connect_success(true, connection_success).await;
+        println!("compare successfull");
+    }
+}
+
+pub async fn modify_read_state(data: &[u8], read_content: &'static MutexReadContent) {
+    if data.len() >= 16 {  // Changed from 4 to 16 since all constants are 16 bytes
+        // Check if data exactly matches any constant
+        if data == XFPO.as_slice() {
+            println!("Matched XFPO - going to FirstPartSecret");
+            {
+                read_content.lock().await.state = ReadState::FirstPartSecret;
+            }
+        } else if data == XFUG.as_slice() {
+            {
+                read_content.lock().await.state = ReadState::SecondPartSecret;
+            }
+        } else if data == XVU2.as_slice() {
+            println!("Matched XVU2 - going to ThirdPartSecret");
+            {
+                read_content.lock().await.state = ReadState::ThirdPartSecret;
+            }
+        } else if data == XIU0.as_slice() {
+            println!("Matched XIU0 - going to FourthPartSecret");
+            {
+                read_content.lock().await.state = ReadState::FourthPartSecret;
+            }
+        } else if data == XMU3.as_slice() {
+            println!("Matched XMU3 - going to Done");
+            {
+                read_content.lock().await.state = ReadState::Done;
+            }
+        } else {
+            // Print what was actually received to debug
+            println!("No match found. Received array: {:?}", data);
+            println!("Expected XFUG: {:?}", XFUG);
+        }
+    } else {
+        println!("Data too short: {} bytes", data.len());
+    }
+}
+
+async fn handle_read_state(
+    status: &mut Characteristic<[u8; 16]>, server: &Server<'_>,
+    read_content: &'static MutexReadContent) {
     
-    // let mut aes = Aes::new(peripherals.AES);
-    aes.process(&mut block, Mode::Encryption256, keybuf);
-    
-    // The encryption happens in-place, so the ciphertext is in `block`
-    
-    aes.process(&mut block, Mode::Decryption256, keybuf);
-    
-    // The decryption happens in-place, so the plaintext is in `block`
-    return block;
+        let read = read_content.lock().await;
+        match read.state {
+            ReadState::Price => {
+                // TODO: Implement logic to read the price from the server
+                {
+                    let data = read;
+                    if let Some(data) = data.content.as_ref() {
+                        println!("Data good {:?}", data);
+                        status.set(server, data).unwrap();
+                    } else {
+                        println!("Data not sent {:?}", data);
+                        status.set(server, &[b'a'; 16]).unwrap();
+                    }
+                }
+                // Update the characteristic with fresh data
+            },
+            ReadState::FirstPartSecret => {
+                // TODO: Implement logic to read the price from the server
+                let mut data: [u8; 16] = [b'f'; 16];
+                for (index, id) in ENCRYPTED_DEVICE_UUID[..16].iter().enumerate() {
+                    data[index] = *id;
+                }
+                println!("Data sent {:?}", data);
+                match status.set(server, &data) {
+                    Ok(_) => println!("Successfully set data to b'1"),
+                    Err(e) => println!("Failed to set data: 1 {:?}", e),
+                }
+            },
+            ReadState::SecondPartSecret => {
+                let mut data: [u8; 16] = [b'b'; 16];
+                for (index, id) in ENCRYPTED_DEVICE_UUID[16..31].iter().enumerate() {
+                    data[index] = *id;
+                }
+                match status.set(server, &data) {
+                    Ok(_) => println!("Successfully set data to b'2"),
+                    Err(e) => println!("Failed to set data: 2{:?}", e),
+                }
+            },
+            ReadState::ThirdPartSecret => {
+                let mut data: [u8; 16] = [b'c'; 16];
+                for (index, id) in ENCRYPTED_DEVICE_UUID[31..47].iter().enumerate() {
+                    data[index] = *id;
+                }
+                match status.set(server, &data) {
+                    Ok(_) => println!("Successfully set data to b'3"),
+                    Err(e) => println!("Failed to set data: 3 {:?}", e),
+                }
+            },
+            ReadState::FourthPartSecret => {
+                let mut data: [u8; 16] = [b'd'; 16];
+                for (index, id) in ENCRYPTED_DEVICE_UUID[47..].iter().enumerate() {
+                    data[index] = *id;
+                }
+                match status.set(server, &data) {
+                    Ok(_) => println!("Successfully set data to b'4"),
+                    Err(e) => println!("Failed to set data: 4 {:?}", e),
+                }
+            },
+            ReadState::Done => {
+                println!("Has read complete data");
+            }
+        }
 }

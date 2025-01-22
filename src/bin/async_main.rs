@@ -1,17 +1,13 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::Ordering;
-
-use bt_hci::controller::ExternalController;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use esp_backtrace as _;
-use esp_hal::{aes::Aes, delay::Delay, gpio::{Input, Level, OutputOpenDrain, Pull::{self}}, i2c::master::{Config, I2c}, peripherals::{BT, RADIO_CLK, RNG, TIMG0}, prelude::*, Blocking};
-use esp_wifi::ble::controller::BleConnector;
+use esp_hal::{aes::Aes, delay::Delay, gpio::{Input, Level, OutputOpenDrain, Pull::{self}}, i2c::master::{Config, I2c}, prelude::*};
 use keypad2::keypad_4x4::Keypad4x4;
-use lcd1602_diver::{data_bus::I2CBus, LCD1602};
-use link::{state::{KeypadFuture, MutexReadContent, ReadContent, CHANNEL, CONNECTION_SUCCESSFUL, READ_CONTENT}, task::{ble_connect, lcd_connect}};
+use lcd1602_diver::LCD1602;
+use link::{state::{KeypadFuture, CHANNEL, CONNECTION_SUCCESSFUL, READ_CONTENT}, task::{ble_connect, lcd_connect}};
 
 use log::info;
 

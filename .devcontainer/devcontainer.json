@@ -1,5 +1,5 @@
 {
-  "name": "{{ crate_name }}",
+  "name": "{{ link }}",
   // Select between image and build properties to pull or build the image.
   // "image": "docker.io/espressif/idf-rust:{{ mcu }}_latest",
   "build": {
@@ -43,6 +43,6 @@
     8000,
     3333
   ],
-  "workspaceMount": "source=${localWorkspaceFolder},target=/home/esp/{{ crate_name }},type=bind,consistency=cached",
-  "workspaceFolder": "/home/esp/{{ crate_name }}"
+  "workspaceMount": "source=${localWorkspaceFolder},target=/home/esp/{{ link }},type=bind,consistency=cached",
+  "workspaceFolder": "/home/esp/{{ link }}"
 }

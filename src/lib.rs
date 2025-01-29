@@ -3,30 +3,23 @@ pub mod state;
 pub mod task;
 pub mod utils;
 pub mod constant;
+pub mod ecrypt;
 
-use core::sync::atomic::Ordering;
 
 use bt_hci::{cmd::status::ReadRssi, controller::ControllerCmdSync};
-use constant::{ENCRYPTED_DEVICE_UUID, ENCRYPTION_CONNECT_MSG, ENCRYPTION_KEY, XFPO, XFUG, XIU0, XMU3, XVU2};
-use embassy_futures::{join::join, select::select};
-use embassy_time::{Duration, Timer};
+use constant::{contain_pockets, ENCRYPTED_DEVICE_UUID, ENCRYPTION_CONNECT_MSG, ENCRYPTION_KEY, ENCRYPTION_KEY_PRICE, XFPO, XFUG, XIU0, XMU3, XVU2};
+use ecrypt::{confirm, decryption_for_connect, encryption_for_price};
+use embassy_futures::select::select;
+use embassy_sync::{blocking_mutex::{raw::NoopRawMutex, CriticalSectionMutex, Mutex, NoopMutex}};
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::{aes::{Aes, Mode}, delay::Delay};
 use esp_println::{print, println};
 
 
 use log::{info, warn};
-use state::{KeypadFuture, MutexBool, MutexReadContent, MutexWaker, ReadState, SenderChannelChar};
+use state::{KeypadFuture, MutexBool, MutexConnection, MutexReadContent, MutexWaker, ReadState, SenderChannelChar};
 use trouble_host::prelude::*;
 
-
-/// Size of L2CAP packets (ATT MTU is this - 4)
-/// 
-/// Size of L2CAP packets
-#[cfg(not(feature = "esp"))]
-pub const L2CAP_MTU: usize = 251;
-#[cfg(feature = "esp")]
-// Some esp chips only accept an MTU >= 1017
-pub const L2CAP_MTU: usize = 1017;
 
 /// Max number of connections
 const CONNECTIONS_MAX: usize = 1;
@@ -34,8 +27,6 @@ const CONNECTIONS_MAX: usize = 1;
 /// Max number of L2CAP channels.
 const L2CAP_CHANNELS_MAX: usize = 2; // Signal + att
 
-
-type Resources<C> = HostResources<C, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, L2CAP_MTU>;
 
 // GATT Server definition
 #[gatt_server]
@@ -66,7 +57,7 @@ async fn modify_connect_success(action: bool, connection_success: &MutexBool) {
 
 
 /// Run the BLE stack.
-pub async fn run<C>(
+pub async fn run<C, const L2CAP_MTU: usize>(
     keypad_future: &'static MutexWaker,
     connection_success: &'static MutexBool,
     read_content: &'static MutexReadContent,
@@ -77,13 +68,14 @@ where
 {
     // Using a fixed "random" address can be useful for testing. In real scenarios, one would
     // use e.g. the MAC 6 byte array as the address (how to get that varies by the platform).
-    let address = Address::random([0x41, 0x5A, 0xE3, 0x1E, 0x83, 0xE7]);
+    let address: Address = Address::random([0xff, 0x8f, 0x1a, 0x05, 0xe4, 0xff]);
     info!("Our address = {:?}", address);
 
-    let mut resources = Resources::new(PacketQos::None);
-    let (stack, mut peripheral, _, mut runner) = trouble_host::new(controller, &mut resources)
-        .set_random_address(address)
-        .build();
+    let mut resources: HostResources<CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, L2CAP_MTU> = HostResources::new();
+    let stack = trouble_host::new(controller, &mut resources).set_random_address(address);
+    let Host {
+        peripheral, runner, ..
+    } = stack.build();
 
     info!("Starting advertising and GATT service");
     let server = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
@@ -91,28 +83,24 @@ where
         appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
     }))
     .unwrap();
-    let plaintext: [u8; 16] = *b"I like christian";
-    loop {
-        let result = select(
-            ble_task(&mut runner), 
-            handle_advertise(&server, &mut peripheral, stack, 
-            &plaintext, keypad_future, connection_success, read_content, &mut aes,
-            channel_sender))
-        .await;
-        match result {
-            embassy_futures::select::Either::First(_) => {
-                println!("had an error")
-            },
-            embassy_futures::select::Either::Second(_) => {
-                println!("done with conn");
-            },
-        }
+    let result = select(
+        ble_task(runner), 
+        handle_advertise(&server, peripheral, &stack,
+            keypad_future, connection_success, read_content, &mut aes,
+        channel_sender))
+    .await;
+    match result {
+        embassy_futures::select::Either::First(_) => {
+            println!("had an error")
+        },
+        embassy_futures::select::Either::Second(_) => {
+            println!("done with conn");
+        },
     }
     // info!("result end: {:?}", result)
 }
 async fn handle_advertise<C>(server: &Server<'_>, 
-peripheral: &mut Peripheral<'_, C>, stack:Stack<'_, C>,
-plaintext: &[u8; 16],
+mut peripheral: Peripheral<'_, C>, stack: &Stack<'_, C>,
 keypad_state: &'static MutexWaker,
 connection_success: &'static MutexBool,
 read_content: &'static MutexReadContent,
@@ -121,12 +109,12 @@ channel_sender: SenderChannelChar)  -> bool
 where C: Controller + ControllerCmdSync<ReadRssi>{
     let delay = Delay::new();
     let mut can_connect = false;
-    let mut count: u64 = 1000;
+    let mut chatacter = ' ';
+    
     loop {
         // Reset any connection state here
-        match advertise("X-minister", peripheral).await {
+        match advertise("X-minister", &mut peripheral).await {
             Ok(conn) => {
-                println!("connected");
                 delay.delay_millis(100);
                 if let Ok(rssi) = conn.rssi(stack).await {
                     // info!("[custom_task] RSSI: {:?}", rssi);
@@ -135,45 +123,65 @@ where C: Controller + ControllerCmdSync<ReadRssi>{
                             keypad_state.lock(|keypad| {
                                 let can_type = keypad.borrow().can_type;
                                 can_connect = !can_type;
-                                if can_connect {
-                                    count = 1;
-                                }
                             })
                         }
                     }
-                    println!("canc connect: {}", can_connect);
                     if rssi < -35 || rssi == 0 || !can_connect{
                         conn.next().await;
-                        if !can_connect {
-
-                            Timer::after(Duration::from_millis(count)).await;
-                        }
                         continue;
                     } else {
                         // Lets check the connection length
                         // set up tasks when the connection is established to a central, so they don't run when no one is connected.
                         let a = gatt_events_task(
-                            &server, &conn, &plaintext, aes, connection_success,
-                        read_content);
+                            &server, &conn, aes, connection_success,
+                        read_content, &mut chatacter);
+                        let t = timeout(&conn);
                         // let b = custom_task(&server, &conn, stack);
                         // run until any task ends (usually because the connection has been closed),
                         // then return to advertising state.
-                        a.await.unwrap();
-                        {
-                            channel_sender.send('#').await;
-                        }
-                        {
-                            keypad_state.lock(|keypad| {
-                                let mut state_control = keypad.borrow_mut();
-                                state_control.can_type = true;
-                                if let Some(waker) = state_control.waker.as_ref() {
-                                    waker.wake_by_ref();
+                        match select(a, t).await {
+                            embassy_futures::select::Either::First(_) => {
+                                {
+                                    channel_sender.send(chatacter).await;
                                 }
-                            })
-                        }
-                        println!("Done");
-                        Timer::after(Duration::from_secs(2)).await;
-                        return true;
+                                {
+                                    keypad_state.lock(|keypad| {
+                                        let mut state_control = keypad.borrow_mut();
+                                        state_control.can_type = true;
+                                        if let Some(waker) = state_control.waker.as_ref() {
+                                            waker.wake_by_ref();
+                                        }
+                                    })
+                                }
+                                println!("Done");
+                                can_connect = false;
+                                // Timer::after(Duration::from_secs(2)).await;
+                                // return true;
+                            },
+                            embassy_futures::select::Either::Second(_) => {
+                                {
+                                    channel_sender.send(chatacter).await;
+                                }
+                                {
+                                    keypad_state.lock(|keypad| {
+                                        let mut state_control = keypad.borrow_mut();
+                                        state_control.can_type = true;
+                                        if let Some(waker) = state_control.waker.as_ref() {
+                                            waker.wake_by_ref();
+                                        }
+                                    })
+                                }
+                                can_connect = false;
+                                println!("Timed out");
+                                
+                                // Timer::after(Duration::from_secs(2)).await;
+                                // return true;
+                            },
+
+                        };
+                        println!("done 1");
+                        // return true;
+
                     }
                 }
             }
@@ -199,17 +207,17 @@ where C: Controller + ControllerCmdSync<ReadRssi>{
 /// spawner.must_spawn(ble_task(runner));
 /// ```
 /// 
-async fn ble_task<C: Controller>(runner: &mut Runner<'_, C>) -> bool {
+/// 
+async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) -> bool{
     loop {
         if let Err(e) = runner.run().await {
-            #[cfg(feature = "defmt")]
             let e = defmt::Debug2Format(&e);
-            warn!("[ble_task] error: {:?}", e);
-            break;
+            panic!("[ble_task] error: {:?}", e);
         }
     }
-    return true;
+    return true
 }
+
 
 
 /// Stream Events until the connection closes.
@@ -217,9 +225,9 @@ async fn ble_task<C: Controller>(runner: &mut Runner<'_, C>) -> bool {
 /// This function will handle the GATT events and process them.
 /// This is how we interact with read and write requests.
 async fn gatt_events_task(server: &Server<'_>, conn: &Connection<'_>, 
-plaintext: &[u8; 16], aes: &mut Aes<'_>,
+aes: &mut Aes<'_>,
 connection_success: &'static MutexBool,
-read_content: &'static MutexReadContent) -> Result<(), Error> {
+read_content: &'static MutexReadContent, character: &mut char) -> Result<(), Error> {
     let level = server.battery_service.level;
     let mut status = server.battery_service.status;
     loop {
@@ -238,25 +246,32 @@ read_content: &'static MutexReadContent) -> Result<(), Error> {
                         } else if event.handle() == status.handle {
                             let value = server.get(&status);
                             info!("[gatt] Read Event to Status Characteristic: {:?}", value);
+                            let success;
                             {
-                                if *connection_success.lock().await {
-                                    println!("has read success");
-                                    handle_read_state(&mut status, server, read_content).await;
-                                } else {
-                                    println!("has not read success");
-                                    conn.disconnect();
-                                    Timer::after(Duration::from_millis(100)).await;
-                                }
+                                let result = *connection_success.lock().await;
+                                success = result;
                             }
-                            {
-                                let mut read = read_content.lock().await;
-                                if read.state == ReadState::Done {
-                                    read.state = ReadState::Price;
-                                    conn.disconnect();
-                                    Timer::after(Duration::from_millis(100)).await;
-                                    
-                                    break;
+                            if success {
+                                info!("has read success");
+                                handle_read_state(&mut status, server, read_content, aes).await;
+                                {
+                                    let mut read = read_content.lock().await;
+                                    if read.state == ReadState::Done {
+                                        read.state = ReadState::Price;
+                                        *character = 'M';
+                                        conn.disconnect();
+                                        generic_delay(embassy_time::Delay).await;
+                                        info!("makuo is cool");
+                                    // break;
+                                    }
+                                    info!("done 2");
                                 }
+                            } else {
+                                info!("has not read success");
+                                *character = 'T';
+                                conn.disconnect();
+                                generic_delay(embassy_time::Delay).await;
+                                continue;
                             }
                         }
                     }
@@ -265,17 +280,23 @@ read_content: &'static MutexReadContent) -> Result<(), Error> {
                             info!("[gatt] Write Event to Level Characteristic: {:?}", event.data());
                         } else if event.handle() == status.handle {
                             info!("[gatt] Write Event to Status Characteristic: {:?}", event.data());
-                            {
-                                if *connection_success.lock().await {
-                                    modify_read_state(event.data(), read_content).await;
-                                } else {
-                                    let mut data: [u8; 16] = [0; 16];
-                                    for d in event.data().iter().enumerate() {
-                                        data[d.0] = *d.1;
-                                    }
-                                    let plaintext = decryption_for_connect(aes, &mut data);
-                                    confirm(plaintext, connection_success).await;
-                                    }
+                            if event.data().len() != 16 || !contain_pockets(aes, event.data())  {
+                                *character = 'T';
+                                // conn.next().await;
+                                generic_delay(embassy_time::Delay).await;
+                            } else {
+                                {
+                                    if *connection_success.lock().await {
+                                        modify_read_state(event.data(), read_content).await;
+                                    } else {
+                                        let mut data: [u8; 16] = [0; 16];
+                                        for d in event.data().iter().enumerate() {
+                                            data[d.0] = *d.1;
+                                        }
+                                        let plaintext = decryption_for_connect(aes, &mut data);
+                                        confirm(plaintext, connection_success).await;
+                                        }
+                                }
                             }
                         }
                     }
@@ -326,7 +347,7 @@ async fn advertise<'a, C: Controller>(
 /// It will also read the RSSI value every 2 seconds.
 /// and will stop when the connection is closed by the central or an error occurs.
 async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
-(server: &Server<'_>, conn: &Connection<'_>, stack: Stack<'_, C>) {
+(server: &Server<'_>, conn: &Connection<'_>, stack: &Stack<'_, C>) {
     let mut tick: u8 = 0;
     let level = server.battery_service.level;
     loop {
@@ -347,23 +368,20 @@ async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
     }
 }
 
-pub fn decryption_for_connect<'a>(aes: &mut Aes<'_>, ciphertext: &'a mut [u8; 16]) -> &'a[u8; 16] {
-    aes.process(ciphertext, Mode::Decryption128, ENCRYPTION_KEY);
-    info!("deciphertext: {:?}", ciphertext.map(|c| c as char)); 
-    return ciphertext;
-}
-
-pub fn encryption_for_price<'a>(aes: &mut Aes<'_>, plaintext: &'a mut [u8; 16]) -> &'a[u8; 16] {
-    aes.process(plaintext, Mode::Encryption128, ENCRYPTION_KEY);
-    info!("ciphertext: {:?}", plaintext.map(|c| c as char)); 
-    return plaintext;
-}
-
-pub async fn confirm(plaintext: &[u8; 16], connection_success: &'static MutexBool) {
-    if ENCRYPTION_CONNECT_MSG == plaintext[4..13] {
-        modify_connect_success(true, connection_success).await;
-        println!("compare successfull");
+// This function will disccount the connection if still connected after 10 seconds
+async fn timeout(conn: &Connection<'_>) {
+    Timer::after_secs(5).await;
+    println!("running timeout");
+    if conn.is_connected() {
+        conn.disconnect();
+    } else {
+        println!("not connected")
     }
+    generic_delay(embassy_time::Delay).await;
+}
+
+async fn generic_delay<D: embedded_hal_async::delay::DelayNs>(mut delay: D) {
+    delay.delay_ms(1000).await;
 }
 
 pub async fn modify_read_state(data: &[u8], read_content: &'static MutexReadContent) {
@@ -405,16 +423,16 @@ pub async fn modify_read_state(data: &[u8], read_content: &'static MutexReadCont
 
 async fn handle_read_state(
     status: &mut Characteristic<[u8; 16]>, server: &Server<'_>,
-    read_content: &'static MutexReadContent) {
+    read_content: &'static MutexReadContent, aes:&mut Aes<'_>) {
     
         let read = read_content.lock().await;
         match read.state {
             ReadState::Price => {
                 // TODO: Implement logic to read the price from the server
                 {
-                    let data = read;
-                    if let Some(data) = data.content.as_ref() {
-                        println!("Data good {:?}", data);
+                    let mut data = read;
+                    if let Some(data) = data.content.as_mut() {
+                        let data = encryption_for_price(aes, data);
                         status.set(server, data).unwrap();
                     } else {
                         println!("Data not sent {:?}", data);
@@ -437,7 +455,7 @@ async fn handle_read_state(
             },
             ReadState::SecondPartSecret => {
                 let mut data: [u8; 16] = [b'b'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[16..31].iter().enumerate() {
+                for (index, id) in ENCRYPTED_DEVICE_UUID[16..32].iter().enumerate() {
                     data[index] = *id;
                 }
                 match status.set(server, &data) {
@@ -447,7 +465,7 @@ async fn handle_read_state(
             },
             ReadState::ThirdPartSecret => {
                 let mut data: [u8; 16] = [b'c'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[31..47].iter().enumerate() {
+                for (index, id) in ENCRYPTED_DEVICE_UUID[32..48].iter().enumerate() {
                     data[index] = *id;
                 }
                 match status.set(server, &data) {
@@ -457,7 +475,7 @@ async fn handle_read_state(
             },
             ReadState::FourthPartSecret => {
                 let mut data: [u8; 16] = [b'd'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[47..].iter().enumerate() {
+                for (index, id) in ENCRYPTED_DEVICE_UUID[48..].iter().enumerate() {
                     data[index] = *id;
                 }
                 match status.set(server, &data) {

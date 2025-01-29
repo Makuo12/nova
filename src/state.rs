@@ -3,6 +3,7 @@ use core::{cell::RefCell, future::Future, sync::atomic::{AtomicBool, AtomicPtr, 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::{Channel, Receiver, Sender}, mutex::Mutex};
 use heapless::Vec;
 use embassy_sync::blocking_mutex::Mutex as MutexSync;
+use trouble_host::prelude::Connection;
 const MSG_SIZE: usize = 8;
 
 
@@ -18,6 +19,7 @@ const MSG_SIZE: usize = 8;
 pub type MutexBool = Mutex<CriticalSectionRawMutex, bool>;
 pub type MutexWaker = MutexSync<CriticalSectionRawMutex, RefCell<KeypadState>>;
 pub type MutexReadContent = Mutex<CriticalSectionRawMutex, ReadContent>;
+pub type MutexConnection = Mutex<CriticalSectionRawMutex, Option<Connection<'static>>>;
 pub type MutexChannelChar = Channel<CriticalSectionRawMutex, char, 20>;
 pub type ReceivedChannelChar = Receiver<'static, CriticalSectionRawMutex, char, 20>;
 pub type SenderChannelChar = Sender<'static, CriticalSectionRawMutex, char, 20>;

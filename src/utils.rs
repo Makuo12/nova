@@ -84,3 +84,35 @@ pub fn setup_transmisson_msg(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay
     lcd.write_char('u', delay).unwrap();
     lcd.write_char('l', delay).unwrap();
 }
+
+
+pub fn setup_transmisson_timeout(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay: &mut Delay) {
+    lcd.clear(delay).unwrap();
+    lcd.write_char('D', delay).unwrap();
+    lcd.write_char('e', delay).unwrap();
+    lcd.write_char('v', delay).unwrap();
+    lcd.write_char('i', delay).unwrap();
+    lcd.write_char('c', delay).unwrap();
+    lcd.write_char('e', delay).unwrap();
+    lcd.write_char(' ', delay).unwrap();
+    lcd.write_char('T', delay).unwrap();
+    lcd.write_char('i', delay).unwrap();
+    lcd.write_char('m', delay).unwrap();
+    lcd.write_char('e', delay).unwrap();
+    lcd.write_char('o', delay).unwrap();
+    lcd.write_char('u', delay).unwrap();
+    lcd.write_char('t', delay).unwrap();
+    lcd.set_cursor_pos(40, delay).unwrap();
+    lcd.write_char('D', delay).unwrap();
+    lcd.write_char('i', delay).unwrap();
+    lcd.write_char('s', delay).unwrap();
+    lcd.write_char('c', delay).unwrap();
+    lcd.write_char('o', delay).unwrap();
+    lcd.write_char('n', delay).unwrap();
+    lcd.write_char('n', delay).unwrap();
+    lcd.write_char('e', delay).unwrap();
+    lcd.write_char('c', delay).unwrap();
+    lcd.write_char('t', delay).unwrap();
+    lcd.write_char('e', delay).unwrap();
+    lcd.write_char('d', delay).unwrap();
+}

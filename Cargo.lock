@@ -1447,7 +1447,7 @@ dependencies = [
 [[package]]
 name = "trouble-host"
 version = "0.1.0"
-source = "git+https://github.com/embassy-rs/trouble?rev=88a13037a152f66928611bd501d2df11d9ce4aa8#88a13037a152f66928611bd501d2df11d9ce4aa8"
+source = "git+https://github.com/Makuo12/trouble?rev=dac0c2e1ae5fbbfccda5df255f6fa8f8250184e7#dac0c2e1ae5fbbfccda5df255f6fa8f8250184e7"
 dependencies = [
  "bt-hci",
  "embassy-futures",
@@ -1463,7 +1463,7 @@ dependencies = [
 [[package]]
 name = "trouble-host-macros"
 version = "0.1.0"
-source = "git+https://github.com/embassy-rs/trouble?rev=88a13037a152f66928611bd501d2df11d9ce4aa8#88a13037a152f66928611bd501d2df11d9ce4aa8"
+source = "git+https://github.com/Makuo12/trouble?rev=dac0c2e1ae5fbbfccda5df255f6fa8f8250184e7#dac0c2e1ae5fbbfccda5df255f6fa8f8250184e7"
 dependencies = [
  "Inflector",
  "darling",

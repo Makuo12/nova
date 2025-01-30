@@ -38,8 +38,8 @@ embassy-executor = { version = "0.7.0",  features = [
     "task-arena-size-12288",
 ] }
 bt-hci = "0.2.0"
-trouble-host-macros = { git = "https://github.com/embassy-rs/trouble", rev = "88a13037a152f66928611bd501d2df11d9ce4aa8" } 
-trouble-host = { git = "https://github.com/embassy-rs/trouble", rev = "88a13037a152f66928611bd501d2df11d9ce4aa8" }
+trouble-host-macros = { git = "https://github.com/Makuo12/trouble", rev = "dac0c2e1ae5fbbfccda5df255f6fa8f8250184e7" } 
+trouble-host = { git = "https://github.com/Makuo12/trouble", rev = "dac0c2e1ae5fbbfccda5df255f6fa8f8250184e7" }
 embassy-time     = { version = "0.4.0",  features = ["generic-queue-8"] }
 esp-hal-embassy  = { version = "0.6.0",  features = ["esp32"] }
 static_cell      = { version = "2.1.0",  features = ["nightly"] }

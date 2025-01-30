@@ -6,6 +6,8 @@ pub mod constant;
 pub mod ecrypt;
 
 
+use core::cell::RefCell;
+
 use bt_hci::{cmd::status::ReadRssi, controller::ControllerCmdSync};
 use constant::{contain_pockets, ENCRYPTED_DEVICE_UUID, ENCRYPTION_CONNECT_MSG, ENCRYPTION_KEY, ENCRYPTION_KEY_PRICE, XFPO, XFUG, XIU0, XMU3, XVU2};
 use ecrypt::{confirm, decryption_for_connect, encryption_for_price};
@@ -210,12 +212,35 @@ where C: Controller + ControllerCmdSync<ReadRssi>{
 /// 
 async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) -> bool{
     loop {
+        let val = match runner.run().await {
+            Ok(v) => {
+                println!("val: {}", v);
+                panic!("[ble_task] error");
+            },
+            Err(e) => {
+                info!("error: {:?}", e);
+                panic!("[ble_task] error");
+            }
+        };
         if let Err(e) = runner.run().await {
-            let e = defmt::Debug2Format(&e);
-            panic!("[ble_task] error: {:?}", e);
+            match e {
+                BleHostError::Controller(_) => {
+                    info!("controller");
+                    panic!("2");
+                },
+                BleHostError::BleHost(error) => {
+                    info!("ble_error: {:?}", error);
+                    panic!("[ble_task] error");
+                },
+            }
         }
     }
-    return true
+}
+
+struct Handler {
+}
+
+impl EventHandler for Handler {
 }
 
 
@@ -238,65 +263,79 @@ read_content: &'static MutexReadContent, character: &mut char) -> Result<(), Err
             }
             ConnectionEvent::Gatt { data } => {
                 match data.process(server).await {
-                    // Server processing emits
-                    Ok(Some(GattEvent::Read(event))) => {
-                        if event.handle() == level.handle {
-                            let value = server.get(&level);
-                            info!("[gatt] Read Event to Level Characteristic: {:?}", value);
-                        } else if event.handle() == status.handle {
-                            let value = server.get(&status);
-                            info!("[gatt] Read Event to Status Characteristic: {:?}", value);
-                            let success;
-                            {
-                                let result = *connection_success.lock().await;
-                                success = result;
-                            }
-                            if success {
-                                info!("has read success");
-                                handle_read_state(&mut status, server, read_content, aes).await;
-                                {
-                                    let mut read = read_content.lock().await;
-                                    if read.state == ReadState::Done {
-                                        read.state = ReadState::Price;
-                                        *character = 'M';
+                    Ok(Some(event)) => {
+                        match &event {
+                            GattEvent::Read(event) => {
+                                if event.handle() == level.handle {
+                                    let value = server.get(&level);
+                                    info!("[gatt] Read Event to Level Characteristic: {:?}", value);
+                                } else if event.handle() == status.handle {
+                                    let value = server.get(&status);
+                                    info!("[gatt] Read Event to Status Characteristic: {:?}", value);
+                                    let success;
+                                    {
+                                        let result = *connection_success.lock().await;
+                                        success = result;
+                                    }
+                                    if success {
+                                        info!("has read success");
+                                        handle_read_state(&mut status, server, read_content, aes).await;
+                                        {
+                                            let mut read = read_content.lock().await;
+                                            if read.state == ReadState::Done {
+                                                read.state = ReadState::Price;
+                                                *character = 'M';
+                                                conn.disconnect();
+                                                generic_delay(embassy_time::Delay).await;
+                                                info!("makuo is cool");
+                                            // break;
+                                            }
+                                            info!("done 2");
+                                        }
+                                    } else {
+                                        info!("has not read success");
+                                        *character = 'T';
                                         conn.disconnect();
                                         generic_delay(embassy_time::Delay).await;
-                                        info!("makuo is cool");
-                                    // break;
+                                        continue;
                                     }
-                                    info!("done 2");
                                 }
-                            } else {
-                                info!("has not read success");
-                                *character = 'T';
-                                conn.disconnect();
-                                generic_delay(embassy_time::Delay).await;
-                                continue;
+                            }
+                            GattEvent::Write(event) => {
+                                if event.handle() == level.handle {
+                                    info!("[gatt] Write Event to Level Characteristic: {:?}", event.data());
+                                } else if event.handle() == status.handle {
+                                    info!("[gatt] Write Event to Status Characteristic: {:?}", event.data());
+                                    if event.data().len() != 16 || !contain_pockets(aes, event.data())  {
+                                        *character = 'T';
+                                        // conn.next().await;
+                                        generic_delay(embassy_time::Delay).await;
+                                    } else {
+                                        {
+                                            if *connection_success.lock().await {
+                                                modify_read_state(event.data(), read_content).await;
+                                            } else {
+                                                let mut data: [u8; 16] = [0; 16];
+                                                for d in event.data().iter().enumerate() {
+                                                    data[d.0] = *d.1;
+                                                }
+                                                let plaintext = decryption_for_connect(aes, &mut data);
+                                                confirm(plaintext, connection_success).await;
+                                                }
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                    Ok(Some(GattEvent::Write(event))) => {
-                        if event.handle() == level.handle {
-                            info!("[gatt] Write Event to Level Characteristic: {:?}", event.data());
-                        } else if event.handle() == status.handle {
-                            info!("[gatt] Write Event to Status Characteristic: {:?}", event.data());
-                            if event.data().len() != 16 || !contain_pockets(aes, event.data())  {
-                                *character = 'T';
-                                // conn.next().await;
-                                generic_delay(embassy_time::Delay).await;
-                            } else {
-                                {
-                                    if *connection_success.lock().await {
-                                        modify_read_state(event.data(), read_content).await;
-                                    } else {
-                                        let mut data: [u8; 16] = [0; 16];
-                                        for d in event.data().iter().enumerate() {
-                                            data[d.0] = *d.1;
-                                        }
-                                        let plaintext = decryption_for_connect(aes, &mut data);
-                                        confirm(plaintext, connection_success).await;
-                                        }
-                                }
+
+                        // This step is also performed at drop(), but writing it explicitly is necessary
+                        // in order to ensure reply is sent.
+                        match event.accept() {
+                            Ok(reply) => {
+                                reply.send().await;
+                            }
+                            Err(e) => {
+                                warn!("[gatt] error sending response: {:?}", e);
                             }
                         }
                     }
@@ -304,6 +343,7 @@ read_content: &'static MutexReadContent, character: &mut char) -> Result<(), Err
                     Err(e) => {
                         warn!("[gatt] error processing event: {:?}", e);
                     }
+                    
                 }
             }
         }

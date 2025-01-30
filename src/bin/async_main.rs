@@ -21,7 +21,7 @@ async fn main(spawner: Spawner) {
         config.cpu_clock = CpuClock::max();
         config
     });
-    esp_alloc::heap_allocator!(72 * 1024);
+    esp_alloc::heap_allocator!(76 * 1024);
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     
     let init = esp_wifi::init(

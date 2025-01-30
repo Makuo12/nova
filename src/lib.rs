@@ -212,21 +212,11 @@ where C: Controller + ControllerCmdSync<ReadRssi>{
 /// 
 async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) -> bool{
     loop {
-        let val = match runner.run().await {
-            Ok(v) => {
-                println!("val: {}", v);
-                panic!("[ble_task] error");
-            },
-            Err(e) => {
-                info!("error: {:?}", e);
-                panic!("[ble_task] error");
-            }
-        };
         if let Err(e) = runner.run().await {
             match e {
                 BleHostError::Controller(_) => {
                     info!("controller");
-                    panic!("2");
+                    panic!("[ble_task] from controller");
                 },
                 BleHostError::BleHost(error) => {
                     info!("ble_error: {:?}", error);
@@ -287,10 +277,7 @@ read_content: &'static MutexReadContent, character: &mut char) -> Result<(), Err
                                                 *character = 'M';
                                                 conn.disconnect();
                                                 generic_delay(embassy_time::Delay).await;
-                                                info!("makuo is cool");
-                                            // break;
                                             }
-                                            info!("done 2");
                                         }
                                     } else {
                                         info!("has not read success");

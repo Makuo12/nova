@@ -417,33 +417,13 @@ pub async fn modify_read_state(data: &[u8], read_content: &'static MutexReadCont
     if data.len() >= 16 {  // Changed from 4 to 16 since all constants are 16 bytes
         // Check if data exactly matches any constant
         if data == XFPO.as_slice() {
-            println!("Matched XFPO - going to FirstPartSecret");
             {
-                read_content.lock().await.state = ReadState::FirstPartSecret;
+                read_content.lock().await.state = ReadState::Secret;
             }
         } else if data == XFUG.as_slice() {
             {
-                read_content.lock().await.state = ReadState::SecondPartSecret;
-            }
-        } else if data == XVU2.as_slice() {
-            println!("Matched XVU2 - going to ThirdPartSecret");
-            {
-                read_content.lock().await.state = ReadState::ThirdPartSecret;
-            }
-        } else if data == XIU0.as_slice() {
-            println!("Matched XIU0 - going to FourthPartSecret");
-            {
-                read_content.lock().await.state = ReadState::FourthPartSecret;
-            }
-        } else if data == XMU3.as_slice() {
-            println!("Matched XMU3 - going to Done");
-            {
                 read_content.lock().await.state = ReadState::Done;
             }
-        } else {
-            // Print what was actually received to debug
-            println!("No match found. Received array: {:?}", data);
-            println!("Expected XFUG: {:?}", XFUG);
         }
     } else {
         println!("Data too short: {} bytes", data.len());
@@ -470,7 +450,7 @@ async fn handle_read_state(
                 }
                 // Update the characteristic with fresh data
             },
-            ReadState::FirstPartSecret => {
+            ReadState::Secret => {
                 // TODO: Implement logic to read the price from the server
                 let mut data: [u8; 16] = [b'f'; 16];
                 for (index, id) in ENCRYPTED_DEVICE_UUID[..16].iter().enumerate() {
@@ -480,36 +460,6 @@ async fn handle_read_state(
                 match status.set(server, &data) {
                     Ok(_) => println!("Successfully set data to b'1"),
                     Err(e) => println!("Failed to set data: 1 {:?}", e),
-                }
-            },
-            ReadState::SecondPartSecret => {
-                let mut data: [u8; 16] = [b'b'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[16..32].iter().enumerate() {
-                    data[index] = *id;
-                }
-                match status.set(server, &data) {
-                    Ok(_) => println!("Successfully set data to b'2"),
-                    Err(e) => println!("Failed to set data: 2{:?}", e),
-                }
-            },
-            ReadState::ThirdPartSecret => {
-                let mut data: [u8; 16] = [b'c'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[32..48].iter().enumerate() {
-                    data[index] = *id;
-                }
-                match status.set(server, &data) {
-                    Ok(_) => println!("Successfully set data to b'3"),
-                    Err(e) => println!("Failed to set data: 3 {:?}", e),
-                }
-            },
-            ReadState::FourthPartSecret => {
-                let mut data: [u8; 16] = [b'd'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[48..].iter().enumerate() {
-                    data[index] = *id;
-                }
-                match status.set(server, &data) {
-                    Ok(_) => println!("Successfully set data to b'4"),
-                    Err(e) => println!("Failed to set data: 4 {:?}", e),
                 }
             },
             ReadState::Done => {

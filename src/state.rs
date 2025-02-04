@@ -57,10 +57,7 @@ impl ReadContent {
 #[derive(Debug, PartialEq)]
 pub enum ReadState {
     Price,
-    FirstPartSecret,
-    SecondPartSecret,
-    ThirdPartSecret,
-    FourthPartSecret,
+    Secret,
     Done
 }
 #[derive(Clone, Copy)]

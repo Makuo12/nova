@@ -128,6 +128,7 @@ where C: Controller + ControllerCmdSync<ReadRssi>{
                             })
                         }
                     }
+                        println!("rssi: {}", rssi);
                     if rssi < -35 || rssi == 0 || !can_connect{
                         conn.next().await;
                         continue;
@@ -276,7 +277,8 @@ read_content: &'static MutexReadContent, character: &mut char) -> Result<(), Err
                                                 read.state = ReadState::Price;
                                                 *character = 'M';
                                                 conn.disconnect();
-                                                generic_delay(embassy_time::Delay).await;
+                                                continue;
+                                                // generic_delay(embassy_time::Delay).await;
                                             }
                                         }
                                     } else {
@@ -397,7 +399,7 @@ async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
 
 // This function will disccount the connection if still connected after 10 seconds
 async fn timeout(conn: &Connection<'_>) {
-    Timer::after_secs(5).await;
+    Timer::after_secs(3).await;
     println!("running timeout");
     if conn.is_connected() {
         conn.disconnect();
@@ -408,7 +410,7 @@ async fn timeout(conn: &Connection<'_>) {
 }
 
 async fn generic_delay<D: embedded_hal_async::delay::DelayNs>(mut delay: D) {
-    delay.delay_ms(1000).await;
+    delay.delay_ms(10).await;
 }
 
 pub async fn modify_read_state(data: &[u8], read_content: &'static MutexReadContent) {

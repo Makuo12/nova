@@ -61,7 +61,7 @@ This ensures the project builds for **Xtensa embedded targets** without an opera
 1. **Clone the repository**:
 
     ```sh
-    git clone https://github.com/makuo12/nova.git
+    git clone git@github.com:Makuo12/nova.git
     cd nova
     ```
 

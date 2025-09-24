@@ -11,7 +11,7 @@ pub fn decryption_for_connect<'a>(aes: &mut Aes<'_>, ciphertext: &'a mut [u8; 16
     return ciphertext;
 }
 
-pub fn aes_cipher<'a>(aes: &mut Aes<'_>, plaintext: &'a mut [u8; 16], state: ReadState) -> &'a[u8; 16] {
+pub fn aes_cipher<'a>(aes: &mut Aes<'_>, plaintext: &'a mut [u8; 16], state: &ReadState) -> &'a[u8; 16] {
     match state {
         ReadState::Price => {
             aes.process(plaintext, Mode::Encryption128, ENCRYPTION_KEY_PRICE);

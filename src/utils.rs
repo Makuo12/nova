@@ -23,20 +23,17 @@ pub fn show_message(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay: &mut De
 
 pub fn setup_customer_msg(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay: &mut Delay) {
     lcd.clear(delay).unwrap();
-    lcd.write_char('T', delay).unwrap();
-    lcd.write_char('o', delay).unwrap();
+    lcd.write_char('S', delay).unwrap();
+    lcd.write_char('e', delay).unwrap();
+    lcd.write_char('n', delay).unwrap();
+    lcd.write_char('t', delay).unwrap();
+    lcd.write_char(' ', delay).unwrap();
+    lcd.write_char('D', delay).unwrap();
+    lcd.write_char('a', delay).unwrap();
     lcd.write_char('t', delay).unwrap();
     lcd.write_char('a', delay).unwrap();
-    lcd.write_char('l', delay).unwrap();
-    lcd.write_char(' ', delay).unwrap();
-    lcd.write_char('P', delay).unwrap();
-    lcd.write_char('r', delay).unwrap();
-    lcd.write_char('i', delay).unwrap();
-    lcd.write_char('c', delay).unwrap();
-    lcd.write_char('e', delay).unwrap();
     lcd.write_char(':', delay).unwrap();
     lcd.set_cursor_pos(40,  delay).unwrap(); 
-    lcd.write_char('N', delay).unwrap();
 }
 
 
@@ -48,14 +45,12 @@ pub fn setup_lcd(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay: &mut Delay
     lcd.write_char('E', delay).unwrap();
     lcd.write_char('R', delay).unwrap();
     lcd.write_char(' ', delay).unwrap();
-    lcd.write_char('P', delay).unwrap();
-    lcd.write_char('R', delay).unwrap();
-    lcd.write_char('I', delay).unwrap();
-    lcd.write_char('C', delay).unwrap();
-    lcd.write_char('E', delay).unwrap();
+    lcd.write_char('D', delay).unwrap();
+    lcd.write_char('A', delay).unwrap();
+    lcd.write_char('T', delay).unwrap();
+    lcd.write_char('A', delay).unwrap();
     lcd.write_char(':', delay).unwrap();
     lcd.set_cursor_pos(40,  delay).unwrap(); 
-    lcd.write_char('N', delay).unwrap();
 }
 
 pub fn setup_transmisson_msg(lcd: &mut LCD1602<I2CBus<I2c<'_, Blocking>>>, delay: &mut Delay) {

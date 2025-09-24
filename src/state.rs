@@ -84,13 +84,20 @@ impl Future for KeypadFuture {
     fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<Self::Output> {
         let mut poll = Poll::Ready(true);
         self.keypad_state.lock(|state| {
-            let mut data = state.borrow_mut();
-            if data.can_type {
-                poll = Poll::Ready(true)
-            } else {
-                data.waker = Some(cx.waker().clone());
-                poll = Poll::Pending
-            }
+            let data = state.try_borrow_mut();
+            match data {
+                Ok(mut data) => {
+                    if data.can_type {
+                        poll = Poll::Ready(true)
+                    } else {
+                        data.waker = Some(cx.waker().clone());
+                        poll = Poll::Pending
+                    }
+                },
+                Err(_) => {
+                    poll = Poll::Pending
+                }
+            };
         });
         poll
     }

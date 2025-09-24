@@ -9,8 +9,8 @@ pub mod ecrypt;
 use core::cell::RefCell;
 
 use bt_hci::{cmd::status::ReadRssi, controller::ControllerCmdSync};
-use constant::{contain_pockets, ENCRYPTED_DEVICE_UUID, ENCRYPTION_CONNECT_MSG, ENCRYPTION_KEY, ENCRYPTION_KEY_PRICE, XFPO, XFUG, XIU0, XMU3, XVU2};
-use ecrypt::{confirm, decryption_for_connect, encryption_for_price};
+use constant::{contain_pockets, DEVICE_ID, ENCRYPTED_DEVICE_UUID, ENCRYPTION_CONNECT_MSG, ENCRYPTION_KEY, ENCRYPTION_KEY_PRICE, XFPO, XFUG, XIU0, XMU3, XVU2};
+use ecrypt::{aes_cipher, confirm, decryption_for_connect};
 use embassy_futures::select::select;
 use embassy_sync::{blocking_mutex::{raw::NoopRawMutex, CriticalSectionMutex, Mutex, NoopMutex}};
 use embassy_time::{Duration, Instant, Timer};
@@ -194,23 +194,6 @@ where C: Controller + ControllerCmdSync<ReadRssi>{
         }
     }
 }
-/// This is a background task that is required to run forever alongside any other BLE tasks.
-///
-/// ## Alternative
-///
-/// If you didn't require this to be generic for your application, you could statically spawn this with i.e.
-///
-/// ```rust [ignore]
-///
-/// #[embassy_executor::task]
-/// async fn ble_task(mut runner: Runner<'static, SoftdeviceController<'static>>) {
-///     runner.run().await;
-/// }
-///
-/// spawner.must_spawn(ble_task(runner));
-/// ```
-/// 
-/// 
 async fn ble_task<C: Controller>(mut runner: Runner<'_, C>) -> bool{
     loop {
         if let Err(e) = runner.run().await {
@@ -236,10 +219,6 @@ impl EventHandler for Handler {
 
 
 
-/// Stream Events until the connection closes.
-///
-/// This function will handle the GATT events and process them.
-/// This is how we interact with read and write requests.
 async fn gatt_events_task(server: &Server<'_>, conn: &Connection<'_>, 
 aes: &mut Aes<'_>,
 connection_success: &'static MutexBool,
@@ -371,10 +350,6 @@ async fn advertise<'a, C: Controller>(
     Ok(conn)
 }
 
-/// Example task to use the BLE notifier interface.
-/// This task will notify the connected central of a counter value every 2 seconds.
-/// It will also read the RSSI value every 2 seconds.
-/// and will stop when the connection is closed by the central or an error occurs.
 async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
 (server: &Server<'_>, conn: &Connection<'_>, stack: &Stack<'_, C>) {
     let mut tick: u8 = 0;
@@ -397,9 +372,8 @@ async fn custom_task<C: Controller + ControllerCmdSync<ReadRssi>>
     }
 }
 
-// This function will disccount the connection if still connected after 10 seconds
 async fn timeout(conn: &Connection<'_>) {
-    Timer::after_secs(3).await;
+    Timer::after_secs(1).await;
     println!("running timeout");
     if conn.is_connected() {
         conn.disconnect();
@@ -441,22 +415,25 @@ async fn handle_read_state(
                 {
                     let mut data = read;
                     if let Some(data) = data.content.as_mut() {
-                        let data = encryption_for_price(aes, data);
-                        status.set(server, data).unwrap();
+                        let data = aes_cipher(aes, data, &ReadState::Price);
+                        match status.set(server, &data) {
+                            Ok(_) => println!("Successfully set data to b'1"),
+                            Err(e) => println!("Failed to set data: 1 {:?}", e),
+                        }
                     } else {
                         println!("Data not sent {:?}", data);
-                        status.set(server, &[b'a'; 16]).unwrap();
+                        match status.set(server, &[0; 16]) {
+                            Ok(_) => println!("Successfully set data to b'1"),
+                            Err(e) => println!("Failed to set data: 1 {:?}", e),
+                        }
                     }
                 }
                 // Update the characteristic with fresh data
             },
             ReadState::Secret => {
                 // TODO: Implement logic to read the price from the server
-                let mut data: [u8; 16] = [b'f'; 16];
-                for (index, id) in ENCRYPTED_DEVICE_UUID[..16].iter().enumerate() {
-                    data[index] = *id;
-                }
-                println!("Data sent {:?}", data);
+                let mut data = DEVICE_ID.clone();
+                let data = aes_cipher(aes, &mut data, &ReadState::Secret);
                 match status.set(server, &data) {
                     Ok(_) => println!("Successfully set data to b'1"),
                     Err(e) => println!("Failed to set data: 1 {:?}", e),

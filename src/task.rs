@@ -9,7 +9,7 @@ use lcd1602_diver::{data_bus::I2CBus, LCD1602};
 use log::info;
 use embassy_sync::channel::{Channel, Sender, Receiver};
 
-use crate::{constant::L2CAP_MTU, encryption_for_price, run, state::{KeypadFuture, MutexBool, MutexChannelChar, MutexReadContent, MutexWaker, ReceivedChannelChar, SenderChannelChar, CHANNEL}, utils::{setup_customer_msg, setup_lcd, setup_transmisson_msg, setup_transmisson_timeout, show_message}};
+use crate::{constant::L2CAP_MTU, run, state::{KeypadFuture, MutexBool, MutexChannelChar, MutexReadContent, MutexWaker, ReceivedChannelChar, SenderChannelChar, CHANNEL}, utils::{setup_customer_msg, setup_lcd, setup_transmisson_msg, setup_transmisson_timeout, show_message}};
 
 // M -> Complete
 // T -> Timout Disconnect
@@ -58,7 +58,7 @@ pub async fn lcd_connect(
                 show_message(&mut lcd, &mut delay, &mut msg);
             },
             'D' => {
-                info!("[INFO] Price entered");
+                info!("[INFO] Data entered");
                 // Pressing D is like entering 
                 // So can_connect opens while keyboard typing closes
                 setup_customer_msg(&mut lcd, &mut delay);

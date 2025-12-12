@@ -6,18 +6,20 @@
 
 ## Features
 
-- 📡 **Data Transmission**
-- Supports sending and receiving **plain** and **encrypted** data over BLE.
-- 🔒 **Encryption Support**
+- **Data Transmission**
+  - Supports sending and receiving **plain** and **encrypted** data over BLE.
+- **Encryption Support**
   - Demonstrates secure communication between devices.
-- ⚡ **Rust `no_std`**
+- **Rust `no_std`**
   - Built for embedded environments with limited resources.
-- 🌀 **Async Runtime**
+- **Async Runtime**
   - [`embassy`](https://github.com/embassy-rs) framework for async runtime.
-- 🔧 **Custom State Machine**
+- **Custom State Machine**
   - Implements a state machine to handle device-specific actions and events cleanly.
-- 🧪 **Trouble Framework Integration**
+- **Trouble Framework Integration**
   - Uses [`trouble`](https://github.com/embassy-rs/trouble) for BLE protocol handling and doubles as a playground to learn and test how BLE works in Rust.
+- **Framework Contribution**
+  - Identified and resolved [critical disconnection issues](https://github.com/embassy-rs/trouble/issues/277) in collaboration with framework maintainer Ulf Lilleengen.
 
 -----
 
@@ -49,6 +51,7 @@ This ensures the project builds for **Xtensa embedded targets** without an opera
 - Explore and validate features of the `trouble` framework.
 - Provide a clean example of using `Embassy` + `no_std` with a custom state machine.
 - Serve as a learning project for understanding BLE concepts and their implementation in Rust.
+- Contribute to the improvement and stability of the `trouble` framework ecosystem.
 
 -----
 
@@ -59,20 +62,17 @@ This ensures the project builds for **Xtensa embedded targets** without an opera
 ## Installation
 
 1. **Clone the repository**:
-
     ```sh
     git clone git@github.com:Makuo12/nova.git
     cd nova
     ```
 
 2. **Install ESP Rust toolchain**:
-
     ```sh
     cargo install espup --locked
     ```
 
 3. **Set up ESP32 development environment**:
-
     ```sh
     espup install
     ```
